@@ -8,9 +8,11 @@ version = "0.1.0"
 description = "Evaluate mortgage portfolio allocations under budget and delinquency constraints."
 requires-python = ">=3.12"
 dependencies = [
+    "numpy>=1.26,<3",
     "pandas>=2.2,<4",
     "pyspark==4.1.1",
     "scikit-learn>=1.6,<2",
+    "scipy>=1.14,<2",
 ]
 
 [project.optional-dependencies]
