@@ -25,11 +25,25 @@ Freddie Mac reports 30–59, 60–89, and 90–119 days past due as separate mon
 
 The 2017 development audit found 1,528 observed 30+ events, 335 observed 60+ events, and 182 observed 90+ events among 45,314 known outcomes. Keep 60+ as the primary benchmark and retain 30+ and 90+ for sensitivity checks. The small event count makes calibration and how we report uncertainty consequential.
 
+## Preserve disclosed feature values and the candidate pool
+
+Decode the field-specific FICO, debt-to-income, and loan-to-value placeholders to null and preserve other numeric values. The development audit found 1,704 missing debt-to-income values in 2017 and 31 in 2019, and a maximum original loan-to-value of 194% in 2017. Freddie Mac specifies separate loan-to-value ranges for eligible refinance cases. Fit imputation and scaling on the training cohort during model development. Export the compact loan-level tables as local CSV files with an explicit feature list and the outcome kept as a separate column. Retain candidates with unresolved follow-up so the allocation pool reflects information available at the decision date.
+
 ## Compare models on the decision they support
 
 Use the credit-score-band policy as the simple business benchmark. Keep Random Forest as the course-covered classifier, calibrated linear SVM as the outside-course comparison, and histogram-based gradient boosting as the portfolio challenger. The lab used Random Forest, and the course covers gradient boosting as a family. This supports the required same-category academic comparison while allowing a separate portfolio candidate.
 
 Use the same decision-time feature information, cohorts, and allocation assumptions. Boosting is a strong candidate for interactions among credit score, debt-to-income, and loan-to-value, while a linear SVM tests the value of a simpler decision boundary. Select the operational model using probability calibration and allocation results alongside ranking quality. A sequence model would become a better-motivated experiment for a later servicing decision with pre-decision payment histories. [Tabular modeling benchmark](https://proceedings.neurips.cc/paper_files/paper/2022/hash/0378c7692da36807bdec87ab043cdadc-Abstract-Datasets_and_Benchmarks.html)
+
+## Explore risk features before fitting
+
+Use the 2017 training cohort to inspect feature distributions and the relationship between each feature and observed delinquency. Keep all eligible cases in the distribution summaries and use known outcomes for event rates. Show support and event counts in quantile groups and for unavailable values. The FICO gradient supports a score-band benchmark. Differences in observed event rates for disclosed and unavailable DTI justify testing an indicator, with coverage checked again during development. The observed ranges support preserving recorded LTV and considering feature scaling when fitting a linear SVM.
+
+## Establish baselines before calibrating
+
+Fit the FICO benchmark in five training quantile bands to make the business rule inspectable and keep support in each band. Use the overall 2017 event rate as a fallback for missing scores. Fit the Random Forest on the five decision-time features with median imputation and missingness indicators learned during training. Use 200 trees and require 25 observations per leaf as reproducible starting settings. The minimum leaf size pools more observations into each local estimate.
+
+Compare the baselines on January–June 2019 and reserve July–December 2019 for calibration. These are disjoint loan cohorts within a retrospective development exercise. Keep 2022 for evaluation after model and policy choices are frozen. Use average precision to assess ranking and Brier score and mean predicted risk to assess probability accuracy.
 
 ## Use scenario contribution and a portfolio-level cap
 
@@ -42,6 +56,10 @@ Select whole loans to maximize contribution under a cash budget and an exposure-
 The first backtest treats each monthly pool as a separate historical allocation. The production design carries forward outstanding loans, existing arrears, repayments, exits, and approved commitments. Treasury supplies the funding available after existing commitments and cash needs. Credit Risk supplies the portfolio capacity, including expected deterioration in the active book and borrower or segment concentration limits. Monitor both arrears dollars and percentages because funding additional lower-risk loans can lower the percentage while delinquent dollars rise. [Basel credit risk management principles](https://www.bis.org/committees/bcbs/basel-consolidated-guidelines/module/cri/10) · [Basel liquidity risk principles](https://www.bis.org/committees/bcbs/basel-consolidated-guidelines/module/lqy/10)
 
 Use a daily decision queue for the operational design. New eligible requests join pending requests that are still valid. Authorized reviewers approve the recommendation, defer within the response window, or decline. Approved requests reserve capacity until funding or expiry. Funding transfers the exposure from reserved to active. Evaluation at this cadence requires application timestamps, status history, commitments, and disbursements.
+
+## Organize notebook cells around one operation
+
+Keep one notebook for the submission. Put each section heading and subheading in a standalone Markdown cell, followed by a separate cell for explanatory prose where needed. Within a section, give each operation a focused cell. For example, resolve and validate the repository root together, define experiment settings in the next cell, and configure local Java separately from starting Spark. Use blank lines between distinct statements and keep each output near the calculation it explains.
 
 ## Review at each milestone
 

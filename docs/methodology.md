@@ -29,7 +29,7 @@ For a monthly run, start with loans whose first reporting month falls in that mo
 | First-payment month and report month | Timing checks, decision anchor, and outcome window |
 | Subsequent delinquency and zero-balance codes | Outcome and follow-up classification |
 
-Read headerless Release 47 files with explicit positional schemas in PySpark. Preserve disclosed status codes as strings and convert documented missing-value sentinels before fitting. Audit missingness and feature distributions using development data. Use training data to fit any imputation, scaling, or feature transformations. [Freddie Mac Release 47 disclosure changes](https://www.freddiemac.com/fmac-resources/research/pdf/disclosure-changes-summary.pdf)
+Read headerless Release 47 files with explicit positional schemas in PySpark. Preserve disclosed status codes as strings and convert documented missing-value sentinels before fitting. Audit missingness and feature distributions using development data. The feature module decodes Classic FICO `9999` and DTI or LTV `999` to null before casting. Ratios and rates remain in percentage points. The disclosed LTV values are preserved. Use training data to fit any imputation, scaling, or learned feature transformations. [Freddie Mac Release 47 disclosure changes](https://www.freddiemac.com/fmac-resources/research/pdf/disclosure-changes-summary.pdf)
 
 ## Outcome and point-in-time split
 
@@ -46,9 +46,28 @@ The 2017 audit found 45,314 known outcomes among 45,370 eligible loans. With the
 
 Spark matched the independent audit for the 60+ target: 335 positives, 42,776 negatives with complete follow-up, 2,203 negatives with verified voluntary payoff, and 56 unknowns. A synthetic Spark fixture also verified the decision-month cutoff, month 12 inclusion, payoff with and without gaps, and the treatment of reports after a recorded exit.
 
+The 2019 cohort contains 45,355 eligible loans: 1,494 observed 60+ events, 36,014 complete-window negatives, 7,769 verified payoffs, and 78 unknown outcomes. Among known outcomes, observed prevalence was 0.74% in 2017 and 3.30% in 2019. This difference motivates a check of how well probabilities transfer between vintages.
+
+The development notebook writes `cohort_2017.csv` and `cohort_2019.csv` to `data/processed/`. Each table contains one row per eligible loan, five decision-time risk features, decision month, outstanding principal, label, and outcome status. Unknown labels are blank. The 2022 cohort remains reserved for final evaluation.
+
+## Training cohort exploration
+
+Use all 45,370 eligible 2017 loans for histograms, feature percentiles, and missingness. For the feature-outcome tables, group disclosed values into up to five quantile bands among the 45,314 known outcomes. Report observed ranges, loan counts, event counts, and event rates. Keep tied values in the same band and report unavailable values separately.
+
+The lowest FICO band records 183 events in 9,254 loans (1.98%), compared with 24 in 8,760 loans (0.27%) in the highest band. Among loans with known outcomes, the event rate is 1.65% for unavailable DTI and 0.70% for disclosed DTI. The event-rate comparisons are unadjusted associations. Preserve the cleaned input values and use the training cohort to fit preprocessing for each model.
+
 ## Risk estimates and model evaluation
 
-Fit credit-score-band rates on training data for the business benchmark, with a documented fallback for sparse bands. Fit Random Forest, linear SVM, and histogram-based gradient boosting with the same decision-time feature information. Fit preprocessing and base models on the training cohort. Use disjoint development data for choices that require tuning and for fitting probability calibration. An SVM margin is converted to a probability using calibration fitted independently of base-model training. Complete model, calibration, and policy selection before scoring the 2022 holdout. [Probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
+Fit the score-band benchmark and Random Forest on labeled 2017 loans. The benchmark estimates observed event probabilities within five FICO bands defined by training quantiles. Missing scores use the overall training rate. Random Forest trains on the five decision-time features. Its pipeline learns median imputation and missingness indicators from training data before fitting the classifier.
+
+Use January–June 2019 for model comparison and July–December 2019 for calibration. The boundary separates loans by decision month in retrospective development. Each loan needs up to 12 further reporting months to resolve the outcome. Evaluate the final choices on 2022 after freezing the model and policy. A future SVM comparison will convert its decision scores to probabilities using calibration learned independently of base-model training. [Probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
+
+The initial comparison used 45,314 known training outcomes (335 events) and 20,067 known January–June 2019 outcomes (326 events, 1.62%). Higher average precision indicates better ranking. Lower Brier score indicates lower mean squared prediction error.
+
+| Model | Average precision | Brier score | Mean predicted risk |
+| --- | ---: | ---: | ---: |
+| FICO bands | 0.02574 | 0.01601 | 0.70% |
+| Random Forest | 0.02841 | 0.01600 | 1.01% |
 
 Report average precision alongside event prevalence, Brier score, and a calibration plot. In funded portfolios, also compare principal-weighted predicted and observed delinquency. Document the support for any subgroup or period comparison so sparse groups are visible. Show global drivers and a representative loan-level explanation so the credit manager can distinguish the model's estimate from the optimizer's selection criteria.
 
@@ -92,3 +111,8 @@ Compute available disbursement capacity from cash, expected collections, committ
 Register applications when they arrive. Requests enter the decision queue after documentation and eligibility checks. Each daily run sees newly ready and still-valid pending requests, the latest book snapshot, and current Treasury capacity. Approved offers reserve capacity until disbursement, cancellation, or expiry. Funded requests move to the active book and the reservation is settled once. Store the decision timestamp, application version, model and policy version, reason, and reviewer or override for audit. Hold or decline decisions follow the applicable response window and review policy.
 
 The Freddie Mac prototype supplies monthly mortgage histories for historical allocation. An operating vehicle-lease system would validate its own risk model, costs, and decisions using timestamped applicant, underwriting, servicing, collections, funding, and disbursement records. Begin with historical replay or scoring alongside existing decisions, and assess model drift, subgroup outcomes where coverage supports measurement, and portfolio performance before using recommendations to influence approvals.
+
+## Glossary
+
+- **Cohort.** A group of eligible loans that share an entry period and a common rule for measuring subsequent outcomes. In this project, the 2017 training cohort contains eligible 2017-vintage loans first reported in 2017. A loan first reported in November 2017 is followed from December 2017 through November 2018.
+- **Vintage.** The year a mortgage originated. The archive is organized by vintage, while cohort eligibility also depends on when Freddie Mac first reported the loan.
