@@ -52,13 +52,13 @@ The development notebook writes `cohort_2017.csv` and `cohort_2019.csv` to `data
 
 ## Training cohort exploration
 
-Use all 45,370 eligible 2017 loans for histograms, feature percentiles, and missingness. For the feature-outcome tables, group disclosed values into up to five quantile bands among the 45,314 known outcomes. Report observed ranges, loan counts, event counts, and event rates. Keep tied values in the same band and report unavailable values separately.
+Use all 45,370 eligible 2017 loans for histograms, feature percentiles, and missingness. For the feature-outcome tables, group disclosed values into up to five quantile limits among the 45,314 known outcomes. Report observed ranges, loan counts, event counts, and event rates. Keep tied values in the same band and report unavailable values separately.
 
 The lowest FICO band records 183 events in 9,254 loans (1.98%), compared with 24 in 8,760 loans (0.27%) in the highest band. Among loans with known outcomes, the event rate is 1.65% for unavailable DTI and 0.70% for disclosed DTI. The event-rate comparisons are unadjusted associations. Preserve the cleaned input values and use the training cohort to fit preprocessing for each model.
 
 ## Risk estimates and model evaluation
 
-Fit the score-band benchmark and Random Forest on labeled 2017 loans. The benchmark estimates observed event probabilities within five FICO bands defined by training quantiles. Missing scores use the overall training rate. Random Forest trains on the five decision-time features. Its pipeline learns median imputation and missingness indicators from training data before fitting the classifier.
+Fit the score-band benchmark and Random Forest on labeled 2017 loans. The benchmark estimates observed event probabilities within five FICO limits defined by training quantiles. Missing scores use the overall training rate. Random Forest trains on the five decision-time features. Its pipeline learns median imputation and missingness indicators from training data before fitting the classifier.
 
 Use January–June 2019 for model comparison and July–December 2019 for calibration. The boundary separates loans by decision month in retrospective development. Each loan needs up to 12 further reporting months to resolve the outcome. Evaluate the final choices on 2022 after freezing the model and policy. A future SVM comparison will convert its decision scores to probabilities using calibration learned independently of base-model training. [Probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
 
@@ -66,7 +66,7 @@ The initial comparison used 45,314 known training outcomes (335 events) and 20,0
 
 | Model | Average precision | Brier score | Mean predicted risk |
 | --- | ---: | ---: | ---: |
-| FICO bands | 0.02574 | 0.01601 | 0.70% |
+| FICO limits | 0.02574 | 0.01601 | 0.70% |
 | Random Forest | 0.02841 | 0.01600 | 1.01% |
 
 Report average precision alongside event prevalence, Brier score, and a calibration plot. In funded portfolios, also compare principal-weighted predicted and observed delinquency. Document the support for any subgroup or period comparison so sparse groups are visible. Show global drivers and a representative loan-level explanation so the credit manager can distinguish the model's estimate from the optimizer's selection criteria.

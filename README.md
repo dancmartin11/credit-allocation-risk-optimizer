@@ -4,7 +4,7 @@
 
 This project evaluates how a lender can allocate a fixed budget across eligible mortgages while balancing expected portfolio contribution and delinquency risk.
 
-The development notebook uses PySpark to audit Freddie Mac origination and monthly performance records and build loan-level tables. It explores the five decision-time risk features in the 2017 training cohort, then compares a credit-score-band benchmark with a Random Forest on a chronological development split. See [data provenance](data/README.md), [design decisions](docs/decisions.md), and [methodology](docs/methodology.md).
+The development notebook uses PySpark to audit Freddie Mac origination and monthly performance records and build loan-level tables. It explores the five decision-time risk features in the 2017 training cohort, then compares a credit-score-limit benchmark with a Random Forest on a chronological development split. See [data provenance](data/README.md), [design decisions](docs/decisions.md), and [methodology](docs/methodology.md).
 
 ## Run the development notebook
 
