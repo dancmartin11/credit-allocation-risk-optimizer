@@ -36,8 +36,7 @@ def select_candidates(df_origination: DataFrame, df_performance: DataFrame, *, v
             )
         )
 
-    # Restrict after finding the first report so late acquisitions cannot
-    # enter an earlier decision cohort.
+    # Restrict after finding the first report so late acquisitions cannot enter an earlier decision cohort
     df_eligible = (
         df_first_report
         .filter(

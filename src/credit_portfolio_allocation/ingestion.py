@@ -11,7 +11,15 @@ from pyspark.sql.types import StringType, StructField, StructType
 
 def _read_release_file(spark: SparkSession, path: Path, *, field_count: int) -> DataFrame:
     '''
-    Read a headerless disclosure file with an explicit positional schema.
+    Helper function to read a headerless disclosure file with an explicit positional schema.
+    
+    Args:
+        spark: SparkSession object.
+        path: Path object.
+        field_count: The number of fields in the release file.
+
+    Returns:
+        The DataFrame containing the release file data.
     '''
     schema = StructType([StructField(f'field_{position:02d}', StringType()) for position in range(1, field_count + 1)])
     
@@ -28,9 +36,17 @@ def _read_release_file(spark: SparkSession, path: Path, *, field_count: int) -> 
 def read_origination(spark: SparkSession, path: Path) -> DataFrame:
     '''
     Read loan identifiers and selected characteristics from origination.
+    
+    Args:
+        spark: SparkSession object.
+        path: Path object.
+
+    Returns:
+        The DataFrame containing the origination data.
     '''
     df_origination_raw = _read_release_file(spark, path, field_count = 31)
 
+    # Fields are mapped in the Freddie Mac data dictionary
     return df_origination_raw.select(
         F.trim('field_20').alias('loan_id'),
         F.trim('field_01').alias('credit_score_raw'),
@@ -45,6 +61,13 @@ def read_origination(spark: SparkSession, path: Path) -> DataFrame:
 def read_performance(spark: SparkSession, path: Path) -> DataFrame:
     '''
     Read monthly reporting dates, balances, and disclosed status codes.
+    
+    Args:
+        spark: SparkSession object.
+        path: Path object.
+
+    Returns:
+        The DataFrame containing the performance data.
     '''
     df_performance_raw = _read_release_file(spark, path, field_count = 35)
 
