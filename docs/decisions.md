@@ -1,66 +1,37 @@
 # Design decisions
 
+## Simulate allocation at first report
 
-This log records the rationale for consequential changes. The 2017 Spark ingestion and cohort checks passed. The model comparison, allocation backtest, and operational design below describe the next stages.
+The historical sample contains mortgages that had already been originated and were later acquired or guaranteed by Freddie Mac. The first monthly report supplies a consistent date and outstanding principal for a simulated acquisition decision. Restricting each loan to a first report within its vintage year prevents late-reporting loans from introducing later periods into the earlier cohorts. Underwriting establishes eligibility. The allocation policy uses the budget and available risk capacity to choose which eligible loans to fund. [Freddie Mac dataset](https://www.freddiemac.com/research/datasets/sf-loanlevel-dataset)
 
-## Define the decision around a portfolio of eligible loans
+## Use Spark for loan-month processing
 
-A credit manager needs to decide which whole loans to fund with limited capital and how much additional contribution a higher delinquency limit would buy. The prototype reselects loans from a historical pool of funded mortgages purchased or guaranteed by Freddie Mac. We observe how those loans performed after the decision date. This population supports comparison within a previously underwritten pool. Evaluating access to credit for rejected applicants or transferring the policy to vehicle leasing requires additional evidence from those populations. [Freddie Mac dataset](https://www.freddiemac.com/research/datasets/sf-loanlevel-dataset)
+The three annual archives contain 150,000 origination records and 6,966,038 monthly performance records before filtering. PySpark reads the headerless files with explicit Release 47 field positions, joins records by loan ID, and aggregates the histories into compact loan-level tables. Local Python handles model fitting and optimization after that reduction. The feature preparation preserves disclosed values, including original LTV above 100%, and decodes the documented FICO, DTI, and LTV missing-value sentinels. [Freddie Mac Release 47 disclosure changes](https://www.freddiemac.com/fmac-resources/research/pdf/disclosure-changes-summary.pdf)
 
-Keep eligibility and allocation distinct in the business process. Underwriting establishes which requests qualify. The optimizer selects a combination of eligible loans using the available budget, risk capacity, and proposed economics. A qualified request can remain pending when another portfolio uses the available capital more effectively.
+## Set the target to 60 or more days past due within 12 months
 
-## Use Spark for the loan-month transformation
+The 2017 audit counted 1,528 events at 30+ days past due, 335 at 60+, and 182 at 90+ among 45,314 known outcomes. The 60+ threshold captures reported arrears beyond the first delinquency band while retaining more events than the 90+ threshold. Twelve months aligns the outcome with the one-year contribution scenario. A loan can cure after reaching 60+, so the event remains distinct from default and the associated cost stays a scenario input. [Freddie Mac general user guide](https://www.freddiemac.com/fmac-resources/research/pdf/user_guide.pdf)
 
-The three proposed vintages contain 6,966,038 monthly performance records and 150,000 origination rows before cohort filters. July 2026 Release 47 defines the positional schema for the headerless files. A dedicated reader in `src/credit_portfolio_allocation/ingestion.py` makes that mapping reusable and gives us one place to validate source layout changes. Keep the notebook focused on experiment configuration, visible data checks, and interpretation. Use Spark for joins and loan-month aggregation, then score the smaller loan-level table with local Python models. [Freddie Mac Release 47 disclosure changes](https://www.freddiemac.com/fmac-resources/research/pdf/disclosure-changes-summary.pdf)
+Eligibility uses only the first report. The outcome uses the following 12 months, through the first recorded exit. Keep unresolved loans eligible for scoring and allocation because their future coverage would be unknown at decision time. Use known outcomes to fit and evaluate the risk models, and report principal coverage when comparing funded portfolios.
 
-The 2017 sample gives ingestion a known reference of 50,000 origination rows and 2,837,053 performance rows. Full loan-month keys and date coverage were independently audited for the 2017, 2019, and 2022 archives. The size of the performance data justifies using Spark for the transformation. Any speed claim requires a measured comparison.
+## Select the primary ranking on development data
 
-## Align the cohorts to the decision date
+The FICO benchmark gives the credit team a rule it can inspect and supplies context for evaluating the two classifiers. The Random Forest captures nonlinear relationships among the five origination features. The Linear SVM provides a second ranking based on a scaled linear margin. The base models were fit on 2017 loans, and the January to June 2019 comparison selected the SVM for the reference policy by average precision (0.03124 versus 0.02841 for Random Forest and 0.02574 for FICO).
 
-Use first reporting month as the observable decision anchor. Start with loans whose first reporting month falls within their vintage year. Some 2017-vintage loans first appear in 2020, so vintage alone would let later outcomes enter the training period. Train on 2017, develop on 2019, and test on 2022. Scheduled follow-up for the restricted 2017 cohort ends by December 2018, and follow-up for the restricted 2019 cohort ends by December 2020.
+## Fit calibration separately and check it on a later vintage
 
-## Start with a 12-month, 60-days-past-due outcome
+Each base score received its own sigmoid mapping fitted to July to December 2019 outcomes. The model selection and calibration subsets use disjoint 2019 decision months in a retrospective study. Both precede the 2022 evaluation. This design tests whether probability estimates transfer to a later portfolio. [Probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
 
-Freddie Mac reports 30–59, 60–89, and 90–119 days past due as separate monthly buckets. The proposed 60+ threshold captures arrears that progress beyond the first reported delinquency bucket while still recording them earlier than a 90+ threshold. The 12-month horizon aligns the risk measure with the contribution estimate used in the allocation. Both are project choices. Before freezing the target, compare 30+, 60+, and 90+ event counts in development data and confirm which threshold reflects the stakeholder's risk objective. A borrower who reaches 60 days past due can later cure, so downstream event costs need independent assumptions. [Freddie Mac general user guide](https://www.freddiemac.com/fmac-resources/research/pdf/user_guide.pdf)
+Observed prevalence was 4.63% in the calibration cohort and 1.22% in 2022. The SVM retained the strongest 2022 ranking, but its calibrated mean of 8.21% overstated average risk. The raw Random Forest averaged 1.57% and had a lower Brier score than its calibrated version. Keep the SVM as the benchmark ranking for this replay and compare it with the forest on recent, fully observed loans before relying on either probability forecast to enforce a live cap.
 
-The 2017 development audit found 1,528 observed 30+ events, 335 observed 60+ events, and 182 observed 90+ events among 45,314 known outcomes. Keep 60+ as the primary benchmark and retain 30+ and 90+ for sensitivity checks. The small event count makes calibration and how we report uncertainty consequential.
+## Compare discrete loan policies under the same economics
 
-## Preserve disclosed feature values and the candidate pool
+Use outstanding principal at first report as the funding amount and risk weight. Estimate one-year contribution from interest income less funding, servicing, and the probability-weighted cost of delinquency. The budget is USD 200 million per month and the reference risk cap is 4.5% of funded principal. The cap is a portfolio constraint, so a higher-risk loan can be feasible when combined with lower-risk loans. Sweep the cap with scores and costs fixed, then vary the risk estimates or cost assumptions to see how each changes the selected portfolio. [Verbraken et al., profit-based credit scoring](https://doi.org/10.1016/j.ejor.2014.04.001)
 
-Decode the field-specific FICO, debt-to-income, and loan-to-value placeholders to null and preserve other numeric values. The development audit found 1,704 missing debt-to-income values in 2017 and 31 in 2019, and a maximum original loan-to-value of 194% in 2017. Freddie Mac specifies separate loan-to-value ranges for eligible refinance cases. Fit imputation and scaling on the training cohort during model development. Export the compact loan-level tables as local CSV files with an explicit feature list and the outcome kept as a separate column. Retain candidates with unresolved follow-up so the allocation pool reflects information available at the decision date.
+Compare the mixed-integer allocator with a margin-first rule that uses a budget and a greedy rule that uses both the budget and the cap. Risk-capped greedy is also the solver fallback. The implementation rechecks selected loans against both limits in dollars and uses the greedy selection when the solver candidate fails the feasibility or objective check. Record the solver status and reported gap to show how closely the returned allocation approaches the bound.
 
-## Compare models on the decision they support
+## Start with a monthly shadow pilot
 
-Use the credit-score-limit policy as the simple business benchmark. Keep Random Forest as the course-covered classifier, calibrated linear SVM as the outside-course comparison, and histogram-based gradient boosting as the portfolio challenger. The lab used Random Forest, and the course covers gradient boosting as a family. This supports the required same-category academic comparison while allowing a separate portfolio candidate.
+Credit Risk and Treasury would review a monthly recommendation alongside the current approval process. The proposed dashboard would show funded principal, budget utilization, expected contribution, projected and observed delinquency, outcome coverage, and the cap sweep. It would also surface commitments, exposure concentrations, solver exceptions, and overrides for review. Store the data cutoff, model version, calibration mapping, policy inputs, and review decision with each run.
 
-Use the same decision-time feature information, cohorts, and allocation assumptions. Boosting is a strong candidate for interactions among credit score, debt-to-income, and loan-to-value, while a linear SVM tests the value of a simpler decision boundary. Select the operational model using probability calibration and allocation results alongside ranking quality. A sequence model would become a better-motivated experiment for a later servicing decision with pre-decision payment histories. [Tabular modeling benchmark](https://proceedings.neurips.cc/paper_files/paper/2022/hash/0378c7692da36807bdec87ab043cdadc-Abstract-Datasets_and_Benchmarks.html)
-
-## Explore risk features before fitting
-
-Use the 2017 training cohort to inspect feature distributions and the relationship between each feature and observed delinquency. Keep all eligible cases in the distribution summaries and use known outcomes for event rates. Show support and event counts in quantile groups and for unavailable values. The FICO gradient supports a score-limit benchmark. Differences in observed event rates for disclosed and unavailable DTI justify testing an indicator, with coverage checked again during development. The observed ranges support preserving recorded LTV and considering feature scaling when fitting a linear SVM.
-
-## Establish baselines before calibrating
-
-Fit the FICO benchmark in five training quantile limits to make the business rule inspectable and keep support in each limit. Use the overall 2017 event rate as a fallback for missing scores. Fit the Random Forest on the five decision-time features with median imputation and missingness indicators learned during training. Use 200 trees and require 25 observations per leaf as reproducible starting settings. The minimum leaf size pools more observations into each local estimate.
-
-Compare the baselines on January–June 2019 and reserve July–December 2019 for calibration. These are disjoint loan cohorts within a retrospective development exercise. Keep 2022 for evaluation after model and policy choices are frozen. Use average precision to assess ranking and Brier score and mean predicted risk to assess probability accuracy.
-
-## Use scenario contribution and a portfolio-level cap
-
-Expected contribution combines the margin before the event with the probability-weighted incremental cost if delinquency occurs. The structure follows expected-value reasoning and is consistent with profit-based credit scoring research. The cost of reaching 60 days past due is a scenario input. Stress funding margins and event costs before drawing a policy recommendation. [Verbraken et al., profit-based credit scoring](https://doi.org/10.1016/j.ejor.2014.04.001)
-
-Select whole loans to maximize contribution under a cash budget and an exposure-weighted portfolio cap. A higher-risk loan can be feasible alongside lower-risk loans. Sweep the cap while holding the candidate pool, budget, economics, and scores fixed. Report the best contribution at each limit, how the funded mix changes, and the subsequently observed outcomes. Compare the optimizer with a greedy policy using the same inputs to isolate the value of optimization.
-
-## Bring the active book and application queue into production planning
-
-The first backtest treats each monthly pool as a separate historical allocation. The production design carries forward outstanding loans, existing arrears, repayments, exits, and approved commitments. Treasury supplies the funding available after existing commitments and cash needs. Credit Risk supplies the portfolio capacity, including expected deterioration in the active book and borrower or segment concentration limits. Monitor both arrears dollars and percentages because funding additional lower-risk loans can lower the percentage while delinquent dollars rise. [Basel credit risk management principles](https://www.bis.org/committees/bcbs/basel-consolidated-guidelines/module/cri/10) · [Basel liquidity risk principles](https://www.bis.org/committees/bcbs/basel-consolidated-guidelines/module/lqy/10)
-
-Use a daily decision queue for the operational design. New eligible requests join pending requests that are still valid. Authorized reviewers approve the recommendation, defer within the response window, or decline. Approved requests reserve capacity until funding or expiry. Funding transfers the exposure from reserved to active. Evaluation at this cadence requires application timestamps, status history, commitments, and disbursements.
-
-## Organize notebook cells around one operation
-
-Keep one notebook for the submission. Put each section heading and subheading in a standalone Markdown cell, followed by a separate cell for explanatory prose where needed. Within a section, give each operation a focused cell. For example, resolve and validate the repository root together, define experiment settings in the next cell, and configure local Java separately from starting Spark. Use blank lines between distinct statements and keep each output near the calculation it explains.
-
-## Review at each milestone
-
-Before each commit, review this log and the methodology against the code and available outputs. Record any material decision change, its evidence, and its effect on later stages. Replace planned checks with verified results as they become available.
+A live policy would also need the active book, cash needs, available funding, and outstanding commitments. Record who reviewed or overrode a decision and why. Use current applicant and servicing data to evaluate coverage, probability error, and approval patterns across segments with sufficient authorized data. Assessing credit access requires observing declined and withdrawn applications as well as funded loans.

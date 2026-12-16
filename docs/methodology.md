@@ -1,118 +1,105 @@
 # Methodology
 
-## Decision and data
+## Historical decision and source data
 
-The Credit Allocation Risk Optimizer compares how a fixed budget can be allocated across whole, eligible mortgages while controlling 12-month delinquency risk. The first release is a historical backtest. Its evidence applies to loans that were funded and subsequently purchased or guaranteed by Freddie Mac.
+The replay asks which previously originated mortgages a lender would select at each month's first reports under a fixed funding budget and a cap on projected 12-month delinquency. First report is the observable acquisition-time anchor. The opening unpaid principal balance supplies the proposed funding amount. PySpark reads the headerless Release 47 annual standard samples and joins origination and performance records by loan identifier. [Freddie Mac dataset](https://www.freddiemac.com/research/datasets/sf-loanlevel-dataset) · [General user guide](https://www.freddiemac.com/fmac-resources/research/pdf/user_guide.pdf)
 
-Join the annual standard sample's origination row to its monthly performance records using the disclosed loan identifier. The first reporting month is the observable decision anchor. Reporting begins with Freddie Mac acquisition, so the anchor measures a simulated acquisition-time decision. [Freddie Mac dataset](https://www.freddiemac.com/research/datasets/sf-loanlevel-dataset) · [General user guide](https://www.freddiemac.com/fmac-resources/research/pdf/user_guide.pdf)
+| Vintage | Origination rows | Performance rows | Eligible loans | Known outcomes | 60+ events | Known-outcome event rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2017 | 50,000 | 2,837,053 | 45,370 | 45,314 | 335 | 0.74% |
+| 2019 | 50,000 | 1,977,122 | 45,355 | 45,277 | 1,494 | 3.30% |
+| 2022 | 50,000 | 2,151,863 | 45,748 | 45,597 | 556 | 1.22% |
 
-| Vintage | Role | Origination rows | Performance rows | First reported within vintage year |
-| --- | --- | ---: | ---: | ---: |
-| 2017 | Train | 50,000 | 2,837,053 | 45,399 |
-| 2019 | Development | 50,000 | 1,977,122 | 45,380 |
-| 2022 | Held-out test | 50,000 | 2,151,863 | 45,801 |
+The source audit found unique loan-month keys, valid reporting months, and matching origination and performance identifiers within each vintage. The cohort exports store one row per eligible loan, sorted by decision month and loan ID. See the [data instructions](../data/README.md) and [cohort test](../tests/test_cohorts.py).
 
-These are source-audit counts before applying eligibility and outcome rules. The three archives had matching origination and performance identifiers within each vintage, unique loan-month keys, and valid reporting months. The 2017 archive also passed the PySpark ingestion and cohort checks. See [data provenance](../data/README.md) for obtaining the archives.
+## Eligibility, follow-up, and features
 
-## Candidate pool and decision-time inputs
+A candidate must first appear within its vintage year, have a positive opening balance, have no recorded zero-balance exit at that report, and have a reported delinquency status of `00` or `01` (current or 30–59 days past due). Each eligible loan enters the replay in its first reporting month.
 
-For a monthly run, start with loans whose first reporting month falls in that month and within their vintage year. Apply the proposed eligibility checks at the anchor, including positive outstanding principal, an interpretable servicing status below 60 days past due, and an active loan at the anchor. The 2017 filter excludes 29 loans with a recorded exit at the anchor, leaving 45,370 candidates. Use each candidate once. Preserve later servicing records for outcome construction. Assess label availability separately so gaps or exits observed later cannot influence which candidates a simulated decision was allowed to see.
+Follow-up begins in the next calendar month and includes month 12. Use reports through the first recorded exit. A numeric status of `02` or higher establishes the 60+ event even if a loan later cures or another month is missing. Twelve numeric months below the threshold establish a non-event. A verified voluntary payoff (zero-balance code `01`) with numeric coverage through the payoff month also supports a non-event. Histories that establish neither outcome remain unlabeled. Codes such as `RA` and unavailable statuses do not provide numeric evidence of delinquency. The 2017, 2019, and 2022 cohorts contained 56, 78, and 151 unresolved outcomes, respectively. [Freddie Mac delinquency status definitions](https://www.freddiemac.com/fmac-resources/research/pdf/user_guide.pdf)
 
-| Input | Planned use |
-| --- | --- |
-| Classic FICO score | Origination credit profile |
-| Original debt-to-income ratio | Debt burden relative to income |
-| Original loan-to-value ratio | Original loan size relative to collateral value |
-| Original unpaid principal balance | Original loan size as a risk feature |
-| Original interest rate | Contract pricing as a risk feature and input to the contribution scenario |
-| Outstanding principal at the decision month | Proposed funding amount in dollars and weight in the portfolio risk cap |
-| First-payment month and report month | Timing checks, decision anchor, and outcome window |
-| Subsequent delinquency and zero-balance codes | Outcome and follow-up classification |
+The five origination features are Classic FICO, debt-to-income ratio (DTI), loan-to-value ratio (LTV), original unpaid principal balance, and contract interest rate. Decode FICO `9999` and DTI/LTV `999` to missing values. Keep other disclosed numeric values and retain percentage-point units in the feature tables. Use the first-report balance for allocation and reporting dates and servicing codes for eligibility and labels.
 
-Read headerless Release 47 files with explicit positional schemas in PySpark. Preserve disclosed status codes as strings and convert documented missing-value sentinels before fitting. Audit missingness and feature distributions using development data. The feature module decodes Classic FICO `9999` and DTI or LTV `999` to null before casting. Ratios and rates remain in percentage points. The disclosed LTV values are preserved. Use training data to fit any imputation, scaling, or learned feature transformations. [Freddie Mac Release 47 disclosure changes](https://www.freddiemac.com/fmac-resources/research/pdf/disclosure-changes-summary.pdf)
+Training exploration uses all eligible 2017 loans for feature distributions and known outcomes for event rates. Quantile groups preserve ties, with a separate group for unavailable values. The lowest FICO band had a 1.98% observed event rate and the highest band had a 0.27% rate. DTI was unavailable for a group with 1.65% observed delinquency, compared with 0.70% where it was available. These are unadjusted comparisons.
 
-## Outcome and point-in-time split
+## Model development and held-out evaluation
 
-The proposed target is whether a loan has at least one monthly report at 60 or more days past due in the **12 months after** the decision month. Under the proposed rule, the decision month is excluded and month 12 is included. Numeric status `02` means 60–89 days past due and higher numeric codes indicate greater delinquency. Treat `RA` (real estate owned acquisition) and unavailable statuses as unknown monthly evidence. A qualifying numeric report through the first recorded exit still establishes a positive outcome. [Freddie Mac delinquency status definitions](https://www.freddiemac.com/fmac-resources/research/pdf/user_guide.pdf)
+| Stage | Decision months | Known outcomes | Events | Role |
+| --- | --- | ---: | ---: | --- |
+| Training | January–December 2017 | 45,314 | 335 | Fit preprocessing and base models |
+| Model selection | January–June 2019 | 20,067 | 326 | Compare rankings and select the primary score |
+| Calibration | July–December 2019 | 25,210 | 1,168 | Fit one sigmoid mapping per base score |
+| Held-out evaluation | January–December 2022 | 45,597 | 556 | Evaluate fixed risk estimates and replay the allocation policies |
 
-- A qualifying report establishes a positive outcome, including a loan that later cures.
-- A fully observed window with no qualifying report supports a negative outcome.
-- A voluntary payoff ends exposure. Under the proposed rule, a loan with verified follow-up through payoff and no prior qualifying event can be classified as negative. Report early payoffs separately for interpretation.
-- A missing report, unavailable status, or unexplained termination that prevents us from ruling out an event produces an unknown outcome. Report the count and reason. Track outcome coverage for each selected portfolio and assess how unknown outcomes could affect the observed risk estimate.
+These are retrospective splits by decision month. The scheduled 2017 follow-up closes by December 2018, and the 2019 follow-up closes by December 2020. The two 2019 subsets have disjoint loans and can have overlapping follow-up periods.
 
-Compare 30+, 60+, and 90+ on development cohorts before locking the target. Keep the 12-month horizon consistent when comparing the thresholds so the event definition is the variable that changes. For example, a loan with a December 2017 decision month has a January–December 2018 outcome window. Allow scheduled training follow-up to close before validation begins and scheduled development follow-up to close before testing starts.
+- **FICO score limits.** Define up to five bands from training FICO quantiles and use the observed training event rate in each band. Assign missing FICO the overall 2017 event rate.
+- **Random Forest.** Fit median imputation with missingness indicators on the five training features, followed by a 200-tree classifier with 25 minimum observations per leaf and seed 0.
+- **Linear SVM.** Fit median imputation with missingness indicators and standard scaling on the training features, then fit `LinearSVC` with `C=1.0` and `dual=False`. Use the signed margin for ranking. The SVM led model selection with average precision 0.03124 at a 1.62% event prevalence.
+- **Calibration.** Standardize each model's one-dimensional base score and fit a separate logistic sigmoid on the calibration subset. Use the raw FICO and Random Forest probabilities and the signed SVM margin as inputs to their respective calibrators. Score every eligible 2022 loan and use the labeled subset for metrics. [Probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
 
-The 2017 audit found 45,314 known outcomes among 45,370 eligible loans. With the same candidate set and horizon, there were 1,528 observed 30+ events (3.372%), 335 observed 60+ events (0.739%), and 182 observed 90+ events (0.402%). The 30+ variant can include persistent arrears in loans already in the 30–59 bucket at the decision date.
+Average precision evaluates ranking against a rare-event baseline equal to the event rate. Brier score is mean squared probability error. Calibration charts compare the mean predicted rate with observed event frequency in groups. The observed 2022 event rate was 1.21938%.
 
-Spark matched the independent audit for the 60+ target: 335 positives, 42,776 negatives with complete follow-up, 2,203 negatives with verified voluntary payoff, and 56 unknowns. A synthetic Spark fixture also verified the decision-month cutoff, month 12 inclusion, payoff with and without gaps, and the treatment of reports after a recorded exit.
-
-The 2019 cohort contains 45,355 eligible loans: 1,494 observed 60+ events, 36,014 complete-window negatives, 7,769 verified payoffs, and 78 unknown outcomes. Among known outcomes, observed prevalence was 0.74% in 2017 and 3.30% in 2019. This difference motivates a check of how well probabilities transfer between vintages.
-
-The development notebook writes `cohort_2017.csv` and `cohort_2019.csv` to `data/processed/`. Each table contains one row per eligible loan, five decision-time risk features, decision month, outstanding principal, label, and outcome status. Unknown labels are blank. The 2022 cohort remains reserved for final evaluation.
-
-## Training cohort exploration
-
-Use all 45,370 eligible 2017 loans for histograms, feature percentiles, and missingness. For the feature-outcome tables, group disclosed values into up to five quantile limits among the 45,314 known outcomes. Report observed ranges, loan counts, event counts, and event rates. Keep tied values in the same band and report unavailable values separately.
-
-The lowest FICO band records 183 events in 9,254 loans (1.98%), compared with 24 in 8,760 loans (0.27%) in the highest band. Among loans with known outcomes, the event rate is 1.65% for unavailable DTI and 0.70% for disclosed DTI. The event-rate comparisons are unadjusted associations. Preserve the cleaned input values and use the training cohort to fit preprocessing for each model.
-
-## Risk estimates and model evaluation
-
-Fit the score-band benchmark and Random Forest on labeled 2017 loans. The benchmark estimates observed event probabilities within five FICO limits defined by training quantiles. Missing scores use the overall training rate. Random Forest trains on the five decision-time features. Its pipeline learns median imputation and missingness indicators from training data before fitting the classifier.
-
-Use January–June 2019 for model comparison and July–December 2019 for calibration. The boundary separates loans by decision month in retrospective development. Each loan needs up to 12 further reporting months to resolve the outcome. Evaluate the final choices on 2022 after freezing the model and policy. A future SVM comparison will convert its decision scores to probabilities using calibration learned independently of base-model training. [Probability calibration](https://scikit-learn.org/stable/modules/calibration.html)
-
-The initial comparison used 45,314 known training outcomes (335 events) and 20,067 known January–June 2019 outcomes (326 events, 1.62%). Higher average precision indicates better ranking. Lower Brier score indicates lower mean squared prediction error.
-
-| Model | Average precision | Brier score | Mean predicted risk |
+| 2022 risk estimate | Average precision | Brier score | Mean predicted risk |
 | --- | ---: | ---: | ---: |
-| FICO limits | 0.02574 | 0.01601 | 0.70% |
-| Random Forest | 0.02841 | 0.01600 | 1.01% |
+| FICO score limits, calibrated | 0.02390 | 0.01357 | 4.96% |
+| Random Forest, calibrated | 0.02855 | 0.01662 | 7.05% |
+| Linear SVM, calibrated | 0.03107 | 0.01924 | 8.21% |
+| Constant calibration rate | 0.01219 | 0.01321 | 4.63% |
 
-Report average precision alongside event prevalence, Brier score, and a calibration plot. In funded portfolios, also compare principal-weighted predicted and observed delinquency. Document the support for any subgroup or period comparison so sparse groups are visible. Show global drivers and a representative loan-level explanation so the credit manager can distinguish the model's estimate from the optimizer's selection criteria.
+The raw FICO and Random Forest estimates had Brier scores of 0.01199 and 0.01202 and mean predictions of 0.74% and 1.57%, respectively. Both had higher Brier error after recalibration. The higher event prevalence in the calibration vintage (4.63%) is relevant to interpreting the gap. The allocation replay keeps the SVM reference selected on the first half of 2019.
 
 ## Contribution and whole-loan allocation
 
-All dollar amounts use the same currency, decision date, and 12-month horizon. Let $a_i$ be exposure at the decision date, $p_i$ the estimated probability of the delinquency event, $m_i$ the contribution before the incremental event cost, and $c_i$ the assumed incremental cost in dollars if that event occurs. Estimate $m_i$ from interest income less scenario funding and routine servicing costs. Document assumptions about balances, payoff, and cash timing, and keep those costs distinct from $c_i$.
+For loan $i$, let $a_i$ be the opening principal, $r_i$ its contract interest rate as a decimal, and $p_i$ its estimated 12-month event probability. With annual funding rate $f$, annual servicing rate $s$, and incremental event cost rate $k$ as a fraction of principal, expected one-year contribution is $V_i$.
 
 $$
-\operatorname{E}[\text{contribution}_i] = m_i - p_i c_i
+m_i = a_i(r_i - f - s), \qquad c_i = a_i k, \qquad V_i = m_i - p_i c_i.
 $$
 
-With USD 1,200 of pre-event contribution, a 4% event probability, and a USD 5,000 event-cost assumption, expected contribution is USD 1,000. These numbers illustrate the formula. The experiment will evaluate the recommendation across documented cost and margin scenarios. For an outcome-based backtest estimate, replace $p_i$ in the cost term with the observed event indicator and keep the same economic assumptions for all policies. [Profit-based consumer credit scoring](https://doi.org/10.1016/j.ejor.2014.04.001)
+The reference scenario assumes 3.5% funding cost, 0.25% servicing cost, and a 15% incremental event cost. It holds opening balances fixed throughout the year. Actual balance runoff, prepayment cash flows, recoveries, fees, funding commitments, and discounting are outside this approximation. For contribution using observed outcomes, substitute the observed 0/1 event for $p_i$ and sum over loans with known outcomes. [Verbraken et al., profit-based credit scoring](https://doi.org/10.1016/j.ejor.2014.04.001)
 
-Let $x_i$ be 1 if loan $i$ is funded and 0 otherwise, $B$ the available budget, and $r$ the maximum projected principal-weighted delinquency rate. Solve:
-
-$$
-\max_{x_i \in \{0,1\}} \sum_i x_i(m_i-p_i c_i)
-$$
+Choose binary funding decisions $x_i$ for each month's candidates. With a funding budget $B$ and projected delinquency cap $R$, solve
 
 $$
+\max_{x_i \in \{0,1\}} \sum_i x_i V_i
+\qquad
+\text{subject to} \qquad
 \sum_i x_i a_i \le B, \qquad
-\sum_i x_i a_i p_i \le r \sum_i x_i a_i.
+\sum_i x_i a_i(p_i - R) \le 0.
 $$
 
-A USD 200,000 allocation across equal USD 100,000 exposures at 1% and 3% predicted risk has a 2% projected rate. The numerator measures exposure linked to the delinquency event. The contribution calculation uses $c_i$ to measure dollars of incremental cost. For an empty allocation, report zero deployment and contribution and an undefined delinquency rate.
+The reference budget is USD 200 million per month, with a 4.5% cap. The budget resets each month in the replay. Margin first sorts positive pre-event contribution per dollar and enforces the budget. Risk-capped greedy sorts positive expected contribution per dollar and accepts a loan when the running allocation stays within both limits. The whole-loan optimizer solves the binary problem with SciPy `milp`, a two-second limit per solve, and a 0.5% relative gap tolerance. It checks the returned selection against the constraints and the greedy objective in unscaled dollars, using a one-cent tolerance. The reference replay reported all 12 solutions within solver tolerance, with a maximum reported gap of 0.367%. [SciPy mixed-integer linear programming](https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.milp.html)
 
-## Policy backtest and decision output
+## Replay metrics and sensitivity
 
-1. Compare the score-band, Random Forest, calibrated SVM, and boosting estimates with a fixed allocation method and common scenarios.
-2. Hold the risk estimates, pool, budget, and economics fixed and compare the greedy rule with the whole-loan optimizer.
-3. Re-solve at each cap. A looser cap expands the feasible set, so the maximized modeled contribution can increase or stay flat. The funded mix, number of loans, capital deployed, and subsequent observed outcomes can move differently.
-4. Report count funded, capital deployed, utilization, forecast and outcome-based scenario contribution, projected and observed delinquency, and observed outcome coverage. Use a risk–return chart and strategy table to show the additional contribution gained from each cap change.
-5. Verify the solver on a hand-calculated portfolio, including an infeasible large loan, a mixed-risk selection, and an empty allocation. Stress funding margin and delinquency cost before recommending a policy.
+Annual summaries add monthly dollar totals before computing ratios.
 
-## Operational extension
+| Metric | Calculation |
+| --- | --- |
+| Budget utilization | Funded principal divided by total available budget |
+| Projected delinquency | Sum of predicted probability times funded principal, divided by all funded principal |
+| Observed delinquency | Funded principal with a known event, divided by funded principal with a known outcome |
+| Outcome coverage | Funded principal with a known outcome, divided by all funded principal |
+| Expected contribution | Sum of scenario contribution using predicted probabilities across all funded loans |
+| Contribution using observed outcomes | Sum of scenario contribution using event indicators among funded loans with known outcomes |
 
-Use a dated opening-book snapshot with outstanding balances, arrears, repayments, restructures, exits, and undisbursed commitments. An **already 60+ or reaches 60+ over the next 12 months** measure includes currently delinquent balances once and adds the modeled risk of new events among the rest of the active book. Include the proposed new loans and report overdue balances and concentration alongside the combined rate. Apply an absolute exposure or loss limit where the business specifies one so adding lower-risk volume cannot hide increasing delinquent dollars. [Basel credit risk management](https://www.bis.org/committees/bcbs/basel-consolidated-guidelines/module/cri/10)
+An empty allocation has zero deployment and contribution and undefined delinquency rates. The cap test checks each month's projected rate. At the reference cap, the optimizer funded 5,196 loans (USD 1.520B), used 63.31% of the total budget, and produced USD 10.99M expected contribution and USD 20.37M contribution using known outcomes. The risk-capped greedy policy returned USD 8.08M and USD 16.53M, respectively. Both stayed within the monthly limits. Margin first used 87.87% of the budget, generated USD 38.48M contribution using known outcomes, and crossed the projected cap in 11 months.
 
-Compute available disbursement capacity from cash, expected collections, committed funding, scheduled outflows, existing commitments, and the minimum cash buffer. Apply the remaining annual origination budget as an additional constraint and test more conservative collection and funding scenarios. For example, an USD 8 million opening book with USD 150,000 of delinquency-event exposure and USD 2 million of new funding has a USD 200,000 combined limit at a 2% cap if all USD 2 million is deployed. The proposed new loans can therefore consume up to USD 50,000 of projected exposure under that scenario. [Basel liquidity risk management](https://www.bis.org/committees/bcbs/basel-consolidated-guidelines/module/lqy/10)
+| Projected cap | Funded principal | Expected contribution | Observed delinquency |
+| --- | ---: | ---: | ---: |
+| 2.5% | USD 239.84M | USD 0.67M | 0.16% |
+| 3.5% | USD 1,052.30M | USD 4.61M | 0.21% |
+| 4.5% | USD 1,519.54M | USD 10.99M | 0.31% |
+| 5.5% | USD 1,662.50M | USD 14.73M | 0.36% |
+| 6.5% | USD 1,719.21M | USD 16.68M | 0.28% |
 
-Register applications when they arrive. Requests enter the decision queue after documentation and eligibility checks. Each daily run sees newly ready and still-valid pending requests, the latest book snapshot, and current Treasury capacity. Approved offers reserve capacity until disbursement, cancellation, or expiry. Funded requests move to the active book and the reservation is settled once. Store the decision timestamp, application version, model and policy version, reason, and reviewer or override for audit. Hold or decline decisions follow the applicable response window and review policy.
+The cap sweep holds scores, monthly pools, budget, and economics fixed. The score sensitivity runs apply the same allocator and reference cap to all three calibrated models. Changing the probability estimate changes both modeled contribution and cap feasibility, so that comparison also reports funded principal and observed delinquency.
 
-The Freddie Mac prototype supplies monthly mortgage histories for historical allocation. An operating vehicle-lease system would validate its own risk model, costs, and decisions using timestamped applicant, underwriting, servicing, collections, funding, and disbursement records. Begin with historical replay or scoring alongside existing decisions, and assess model drift, subgroup outcomes where coverage supports measurement, and portfolio performance before using recommendations to influence approvals.
+With the SVM and reference cap held fixed, expected contribution was USD 14.21M at a 10% event cost, USD 7.71M at a 20% event cost, and USD 4.12M when the funding rate rose to 4.0% with the reference 15% event cost.
 
-## Glossary
+## Shadow pilot and scope
 
-- **Cohort.** A group of eligible loans that share an entry period and a common rule for measuring subsequent outcomes. In this project, the 2017 training cohort contains eligible 2017-vintage loans first reported in 2017. A loan first reported in November 2017 is followed from December 2017 through November 2018.
-- **Vintage.** The year a mortgage originated. The archive is organized by vintage, while cohort eligibility also depends on when Freddie Mac first reported the loan.
+The notebook proposes a monthly recommendation for Credit Risk and Treasury to review alongside existing approvals. A pilot would join dated application and underwriting records with servicing balances, delinquency, recoveries, and Treasury commitments. The dashboard would track deployment, modeled contribution, projected and observed delinquency, coverage, and cap sensitivity. Reviewers would have access to risk concentrations, exceptions, and the reasons for overrides.
+
+Live decisions would need to account for active loans, outstanding commitments, cash availability, and risk already in the book. Revalidate calibration by period and segment before applying a live cap. Evaluating access to credit requires application records across funded, declined, and withdrawn cases. Estimating realized lender profit requires actual cash flows and costs.

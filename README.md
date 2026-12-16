@@ -1,28 +1,42 @@
 # Credit Allocation Risk Optimizer
 
----
+This project tests how a lender can choose whole mortgages under a fixed funding budget and a cap on projected delinquency. It uses Freddie Mac loan histories to estimate the probability of reaching 60 or more days past due within 12 months and replays 12 monthly allocation decisions on the held-out 2022 sample.
 
-This project evaluates how a lender can allocate a fixed budget across eligible mortgages while balancing expected portfolio contribution and delinquency risk.
+PySpark joins origination and servicing records and builds one row per eligible loan. The notebook compares a FICO score-band benchmark, a Random Forest, and a Linear SVM, then uses SciPy mixed-integer optimization to select loans. It measures how the funded portfolio changes when the risk cap, risk model, or cost assumptions change.
 
-The development notebook uses PySpark to audit Freddie Mac origination and monthly performance records and build loan-level tables. It explores the five decision-time risk features in the 2017 training cohort, then compares a credit-score-limit benchmark with a Random Forest on a chronological development split. See [data provenance](data/README.md), [design decisions](docs/decisions.md), and [methodology](docs/methodology.md).
+## Results
 
-## Run the development notebook
+At the 4.5% projected delinquency cap and a USD 200 million budget per month, the optimizer delivered **USD 10.99 million in expected contribution**, about **USD 2.90 million more than risk-capped greedy** under the same assumptions. Both policies stayed within the budget and the cap in every month.
 
-Use Python 3.12 and set `JAVA_HOME` to a JDK 17 or 21 installation. Place the 2017 and 2019 archives under `data/raw/` as described in the data instructions.
+| Policy | Loans funded | Principal funded | Expected contribution | Projected delinquency | Observed delinquency | Months above cap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Margin first | 7,786 | USD 2.109B | USD 2.98M | 13.11% | 1.80% | 11 |
+| Risk-capped greedy | 5,184 | USD 1.415B | USD 8.08M | 4.45% | 0.44% | 0 |
+| Whole-loan optimizer | 5,196 | USD 1.520B | USD 10.99M | 4.46% | 0.31% | 0 |
+
+Projected delinquency is weighted by funded principal. Observed delinquency uses funded principal with a known outcome, which covered 99.64% of the optimizer's allocation. Contribution is a one-year scenario estimate based on opening balances and assumed costs.
+
+The Linear SVM led the ranking on the development split and in 2022, where its average precision was 0.0311. Its mean calibrated probability was 8.21% against 1.22% observed across labeled test loans. The notebook recommends a shadow pilot with Credit Risk and Treasury to validate probabilities on recent applications while continuing the existing approval process. The evidence comes from previously originated mortgages that Freddie Mac acquired or guaranteed. Evaluating access to credit would require records for declined and withdrawn applications.
+
+## Reproduce the notebook
+
+Use Python 3.12 and JDK 17 or 21. Download the Freddie Mac annual standard samples and place `sample_2017.zip`, `sample_2019.zip`, and `sample_2022.zip` in `data/raw/`. See the [data instructions](data/README.md).
+
+Run the following commands from the repository root in PowerShell.
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e '.[notebooks]'
-.\.venv\Scripts\python.exe -m ipykernel install --user --name credit-allocation-risk-optimizer --display-name "Python (Credit Allocation Risk Optimizer)" --env JAVA_HOME $env:JAVA_HOME
+.\.venv\Scripts\python.exe -m ipykernel install --user --name credit-allocation-risk-optimizer --display-name "Python (Credit Allocation Risk Optimizer)"
 ```
 
-Open [the notebook](notebooks/01_credit_portfolio_allocation.ipynb), select the project kernel, and run all cells. The project virtual environment can also run the notebook with a compatible JDK on `PATH` or through `JAVA_HOME`. If your editor inherits a different Java version, save the path to your JDK 17 or 21 in the local, Git-ignored `.venv/java-home.txt` file. For example, from PowerShell:
+On macOS or Linux, use `python3.12 -m venv .venv` to create the environment and `.venv/bin/python` for the two install commands.
 
-```powershell
-$jdk = 'C:\path\to\your\jdk-21'
-Set-Content -LiteralPath '.\.venv\java-home.txt' -Value $jdk -Encoding utf8
-```
+Make Java available to the notebook kernel through `JAVA_HOME` or `PATH`. If your editor inherits a different Java installation, put the absolute path to the JDK root on a single line in `.venv/java-home.txt`. The notebook reads that file before starting Spark. On Windows, the path should point to the folder containing `bin\java.exe`.
 
-The notebook reads this setting before creating Spark on each fresh run. The notebook produces `data/processed/cohort_2017.csv` and `data/processed/cohort_2019.csv`.
+Open the [Credit Portfolio Allocation notebook](notebooks/01_credit_portfolio_allocation.ipynb) from the repository, select the project kernel, and run all cells in order. The notebook extracts the input files into `data/interim/` and writes `cohort_2017.csv`, `cohort_2019.csv`, and `cohort_2022.csv` under `data/processed/`. Raw data and local outputs are excluded from Git. The notebook contains the metrics, policy replay, and sensitivity charts.
 
-The baseline comparison uses January–June 2019. The second half of 2019 is reserved for calibration and 2022 is reserved for final evaluation. Model comparison and portfolio allocation are in development.
+## Project documentation
+
+- [Design decisions](docs/decisions.md) explains the choices behind the cohorts, models, allocation policies, and shadow pilot.
+- [Methodology](docs/methodology.md) records the eligibility and outcome rules, model settings, contribution formula, and results.
