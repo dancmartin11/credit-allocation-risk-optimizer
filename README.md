@@ -1,5 +1,15 @@
 # Credit Allocation Risk Optimizer
 
+[![Tests](https://github.com/dancmartin11/credit-allocation-risk-optimizer/actions/workflows/tests.yml/badge.svg)](https://github.com/dancmartin11/credit-allocation-risk-optimizer/actions/workflows/tests.yml)
+
+| At a glance | |
+| --- | --- |
+| **Question** | Which mortgages should a lender fund each month under a fixed budget and a cap on projected delinquency? |
+| **Data** | Freddie Mac Single-Family Loan-Level annual samples for 2017, 2019 and 2022 (downloaded locally, not redistributed) |
+| **Method** | PySpark cohorts, FICO benchmark against Random Forest and Linear SVM risk scores, SciPy mixed-integer allocation, 12 monthly decisions replayed on held-out 2022 loans |
+| **Result** | USD 10.99 million expected contribution, about USD 2.90 million more than risk-capped greedy, within budget and cap every month |
+| **Status** | Academic study complete (December 2026). Decision support only, not an automated credit approval system |
+
 This project tests how a lender can choose whole mortgages under a fixed funding budget and a cap on projected delinquency. It uses Freddie Mac loan histories to estimate the probability of reaching 60 or more days past due within 12 months and replays 12 monthly allocation decisions on the held-out 2022 sample.
 
 PySpark joins origination and servicing records and builds one row per eligible loan. The notebook compares a FICO score-band benchmark, a Random Forest, and a Linear SVM, then uses SciPy mixed-integer optimization to select loans. It measures how the funded portfolio changes when the risk cap, risk model, or cost assumptions change.
